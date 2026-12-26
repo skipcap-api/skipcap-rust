@@ -1,0 +1,26 @@
+[package]
+name = "skipcap"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.85"
+description = "Official SkipCap API client: image, text, grid, reCAPTCHA v2/v3 and Cloudflare Turnstile."
+license = "MIT OR Apache-2.0"
+authors = ["SkipCap <support@skipcap.io>"]
+homepage = "https://skipcap.io"
+repository = "https://github.com/skipcap-api/skipcap-rust"
+documentation = "https://docs.rs/skipcap"
+readme = "README.md"
+keywords = ["skipcap", "captcha", "recaptcha", "turnstile", "captcha-solver"]
+categories = ["api-bindings", "web-programming::http-client"]
+include = ["src/**/*.rs", "tests/**/*.rs", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+base64 = "0.23"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.38", features = ["fs", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1.38", features = ["io-util", "macros", "net", "rt", "rt-multi-thread"] }
