@@ -52,6 +52,10 @@ fn task_state(reply: &Reply, requested: Option<&str>) -> Result<(String, Option<
                         .get("user_agent")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    resp_key: metadata
+                        .get("resp_key")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     request_id: reply.request_id.clone(),
                     metadata,
                     billing: billing_of(body),

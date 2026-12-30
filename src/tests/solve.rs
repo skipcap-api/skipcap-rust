@@ -5,8 +5,8 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    AwsWafTask, GridTask, ImageTask, Numeric, ProxyType, RecaptchaV3Task, SolveOptions, Task,
-    TaskProxy, TextTask, TurnstileTask,
+    AwsWafTask, GridTask, HCaptchaEnterprisePayload, HCaptchaTask, ImageTask, Numeric, ProxyType,
+    RecaptchaV3Task, SolveOptions, Task, TaskProxy, TextTask, TurnstileTask,
 };
 
 fn is_uuid_v4(value: &str) -> bool {
@@ -48,7 +48,7 @@ async fn completed_gives_a_solution_in_one_request() {
         }))
     );
     assert!(is_uuid_v4(call.header("Idempotency-Key").unwrap()));
-    assert_eq!(call.header("User-Agent"), Some("skipcap-rust/0.2.0"));
+    assert_eq!(call.header("User-Agent"), Some("skipcap-rust/0.3.0"));
     assert_eq!(
         call.header("Authorization"),
         Some(&*format!("Bearer {API_KEY}"))
@@ -354,7 +354,8 @@ async fn grid_requires_non_empty_instructions_before_reading_image() {
 
 #[tokio::test]
 async fn empty_page_data_is_omitted_and_allows_resend() {
-    let server = Server::replies(vec![failed("ERROR_CAPTCHA_UNSOLVABLE"), completed("token")]).await;
+    let server =
+        Server::replies(vec![failed("ERROR_CAPTCHA_UNSOLVABLE"), completed("token")]).await;
     let (skipcap, clock) = client(&server);
     let task = TurnstileTask::new("0x4AAA", "https://example.com/").page_data("");
     let solution = skipcap.turnstile(task).await.unwrap();
@@ -538,14 +539,18 @@ async fn aws_waf_invalid_arguments_fail_before_any_request() {
 
 #[tokio::test]
 async fn aws_waf_debug_and_short_json_credentials_are_redacted() {
-    let short_proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("usr", "pass");
+    let short_proxy =
+        TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("usr", "pass");
     let task = AwsWafTask::new("https://example.com/", short_proxy.clone())
         .key("secret-key")
         .iv("secret-iv")
         .context("secret-ctx");
     let debug = format!("{task:?}");
     for secret in ["secret-key", "secret-iv", "secret-ctx", "usr", "pass"] {
-        assert!(!debug.contains(secret), "AwsWafTask Debug leaked {secret}: {debug}");
+        assert!(
+            !debug.contains(secret),
+            "AwsWafTask Debug leaked {secret}: {debug}"
+        );
     }
 
     let server = Server::replies(vec![Reply::json(
@@ -577,4 +582,186 @@ async fn aws_waf_debug_and_short_json_credentials_are_redacted() {
             }
         })
     );
+}
+
+#[tokio::test]
+async fn hcaptcha_proxyless_allows_resend_and_reads_resp_key() {
+    let server = Server::replies(vec![
+        failed("ERROR_CAPTCHA_UNSOLVABLE"),
+        completed_with(
+            "P1_hcaptcha-token",
+            json!({
+                "user_agent": "Mozilla/5.0 effective",
+                "resp_key": "E0_resp",
+                "solve_time_ms": 120
+            }),
+        ),
+    ])
+    .await;
+    let (skipcap, clock) = client(&server);
+    let task = HCaptchaTask::new(
+        " 10000000-ffff-ffff-ffff-000000000001 ",
+        " https://example.com/register#fragment ",
+    );
+    let solution = skipcap.hcaptcha(task).await.unwrap();
+    assert_eq!(solution.answer, "P1_hcaptcha-token");
+    assert_eq!(
+        solution.user_agent.as_deref(),
+        Some("Mozilla/5.0 effective")
+    );
+    assert_eq!(solution.resp_key.as_deref(), Some("E0_resp"));
+    assert_eq!(solution.solve_time_ms, Some(120));
+    assert_eq!(solution.metadata["resp_key"], "E0_resp");
+    assert_eq!(clock.sleeps(), [10.0]);
+    let calls = server.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].body,
+        Some(json!({
+            "type": "hcaptcha",
+            "site_key": "10000000-ffff-ffff-ffff-000000000001",
+            "website_url": "https://example.com/register#fragment",
+        }))
+    );
+}
+
+#[tokio::test]
+async fn hcaptcha_options_encode_enterprise_payload_and_proxy() {
+    let server = Server::replies(vec![completed("P1_token")]).await;
+    let (skipcap, _) = client(&server);
+    let proxy = TaskProxy::new(ProxyType::Socks5, "203.0.113.7", 1080);
+    let task = HCaptchaTask::new(
+        "10000000-ffff-ffff-ffff-000000000001",
+        "https://example.com/register",
+    )
+    .task_proxy(proxy)
+    .is_invisible(true)
+    .enterprise_payload(HCaptchaEnterprisePayload::new().rqdata(" rqdata-value "))
+    .domain(" hcaptcha.com ")
+    .user_agent(" Mozilla/5.0 custom ")
+    .fallback_to_actual_ua(false);
+    skipcap.hcaptcha(task).await.unwrap();
+    let calls = server.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].body,
+        Some(json!({
+            "type": "hcaptcha",
+            "site_key": "10000000-ffff-ffff-ffff-000000000001",
+            "website_url": "https://example.com/register",
+            "options": {
+                "proxy": {"type": "socks5", "host": "203.0.113.7", "port": 1080},
+                "is_invisible": true,
+                "enterprise_payload": {"rqdata": "rqdata-value"},
+                "domain": "hcaptcha.com",
+                "user_agent": "Mozilla/5.0 custom",
+                "fallback_to_actual_ua": false,
+            },
+        }))
+    );
+
+    let server = Server::replies(vec![completed("P1_token")]).await;
+    let (skipcap, _) = client(&server);
+    let task = HCaptchaTask::new(
+        "10000000-ffff-ffff-ffff-000000000001",
+        "https://example.com/register",
+    )
+    .enterprise_payload(HCaptchaEnterprisePayload::new());
+    skipcap.hcaptcha(task).await.unwrap();
+    assert_eq!(
+        server.calls()[0].body,
+        Some(json!({
+            "type": "hcaptcha",
+            "site_key": "10000000-ffff-ffff-ffff-000000000001",
+            "website_url": "https://example.com/register",
+            "options": {"enterprise_payload": {}},
+        }))
+    );
+}
+
+#[tokio::test]
+async fn hcaptcha_uses_token_deadline_and_supports_submit() {
+    let clock = Arc::new(crate::clock::fake::FakeClock::new());
+    let shared = clock.clone();
+    let server = Server::start(move |call| {
+        if call.path == "/api/submit" {
+            return processing();
+        }
+        if call.path == "/api/solve" {
+            shared.advance(secs(60));
+            return solve_timeout();
+        }
+        shared.advance(secs(call.query["wait"].parse().unwrap()));
+        processing()
+    })
+    .await;
+    let timeouts = crate::Timeouts {
+        image_deadline: secs(65),
+        token_deadline: secs(100),
+        ..crate::Timeouts::default()
+    };
+    let skipcap = builder(&server)
+        .timeouts(timeouts)
+        .clock(Clock::Fake(clock))
+        .build()
+        .unwrap();
+    let task = || {
+        HCaptchaTask::new(
+            "10000000-ffff-ffff-ffff-000000000001",
+            "https://example.com/register",
+        )
+    };
+    let task_id = skipcap.submit(task()).await.unwrap();
+    assert_eq!(task_id, TASK_ID);
+    let error = skipcap.hcaptcha(task()).await.unwrap_err();
+    assert!(matches!(error, Error::DeadlineExceeded { .. }));
+    let waits: Vec<_> = results(&server)
+        .iter()
+        .map(|c| c.query["wait"].clone())
+        .collect();
+    assert_eq!(waits, ["40"]);
+}
+
+#[tokio::test]
+async fn hcaptcha_invalid_arguments_fail_before_any_request() {
+    let server = Server::replies(vec![completed("ok")]).await;
+    let (skipcap, _) = client(&server);
+    let bad_proxy = TaskProxy::new(ProxyType::Http, " ", 8080);
+    let tasks = [
+        HCaptchaTask::new("", "https://example.com/register"),
+        HCaptchaTask::new("   \t\n", "https://example.com/register"),
+        HCaptchaTask::new("10000000-ffff-ffff-ffff-000000000001", ""),
+        HCaptchaTask::new("10000000-ffff-ffff-ffff-000000000001", "   "),
+        HCaptchaTask::new(
+            "10000000-ffff-ffff-ffff-000000000001",
+            "https://example.com/",
+        )
+        .task_proxy(bad_proxy),
+    ];
+    for task in tasks {
+        let error = skipcap.hcaptcha(task).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+    }
+    assert!(server.calls().is_empty());
+}
+
+#[tokio::test]
+async fn hcaptcha_debug_hides_rqdata_and_proxy_credentials() {
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("usr", "pass");
+    let payload = HCaptchaEnterprisePayload::new().rqdata("secret-rqdata");
+    let task = HCaptchaTask::new(
+        "10000000-ffff-ffff-ffff-000000000001",
+        "https://example.com/register",
+    )
+    .task_proxy(proxy)
+    .enterprise_payload(payload.clone());
+    for text in [format!("{task:?}"), format!("{payload:?}")] {
+        for secret in ["secret-rqdata", "usr", "pass"] {
+            assert!(
+                !text.contains(secret),
+                "hCaptcha Debug leaked {secret}: {text}"
+            );
+        }
+    }
+    assert!(format!("{task:?}").contains("10000000-ffff-ffff-ffff-000000000001"));
 }

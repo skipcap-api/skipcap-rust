@@ -98,7 +98,7 @@ async fn an_own_http_client_is_used() {
     assert_eq!(skipcap.recaptcha_v2(v2()).await.unwrap().answer, "ok");
     assert_eq!(
         server.calls()[0].header("User-Agent"),
-        Some("skipcap-rust/0.2.0")
+        Some("skipcap-rust/0.3.0")
     );
 }
 

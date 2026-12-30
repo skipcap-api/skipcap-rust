@@ -8,8 +8,8 @@ use crate::clock::Clock;
 use crate::error::{Error, Result};
 use crate::http::Transport;
 use crate::task::{
-    AwsWafTask, GridTask, ImageTask, RecaptchaV2Task, RecaptchaV3Task, Task, TextTask,
-    TurnstileTask,
+    AwsWafTask, GridTask, HCaptchaTask, ImageTask, RecaptchaV2Task, RecaptchaV3Task, Task,
+    TextTask, TurnstileTask,
 };
 
 pub const DEFAULT_BASE_URL: &str = "https://api.skipcap.io";
@@ -36,8 +36,8 @@ pub struct Timeouts {
     pub request: Duration,
     /// [`SkipCap::solve`] of image, text and grid tasks. Default 70 s.
     pub image_deadline: Duration,
-    /// [`SkipCap::solve`] of reCAPTCHA, Turnstile and AWS WAF tasks, and
-    /// [`SkipCap::wait`] without an interval. Default 300 s.
+    /// [`SkipCap::solve`] of reCAPTCHA, Turnstile, AWS WAF and hCaptcha tasks,
+    /// and [`SkipCap::wait`] without an interval. Default 300 s.
     pub token_deadline: Duration,
     /// [`SkipCap::wait_with`] with an interval. Default 180 s.
     pub poll_deadline: Duration,
@@ -70,7 +70,8 @@ impl Default for Timeouts {
 /// The answer of a solved task.
 ///
 /// `answer` is the text for image and text tasks, the tiles such as
-/// `click:1/4/7` for grids, and the token for reCAPTCHA, Turnstile and AWS WAF.
+/// `click:1/4/7` for grids, and the token for reCAPTCHA, Turnstile, AWS WAF and
+/// hCaptcha.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Solution {
@@ -79,8 +80,11 @@ pub struct Solution {
     pub answer: String,
     /// How long solving took, when known.
     pub solve_time_ms: Option<u64>,
-    /// Turnstile and AWS WAF: send the token with this User-Agent.
+    /// Turnstile, AWS WAF and hCaptcha: send the token with this User-Agent.
     pub user_agent: Option<String>,
+    /// hCaptcha Enterprise: the optional response key returned alongside the
+    /// token.
+    pub resp_key: Option<String>,
     /// The ID of the API response; quote it when you contact support.
     pub request_id: Option<String>,
     /// Every detail the API returned, as sent.
@@ -432,6 +436,11 @@ impl SkipCap {
 
     /// Get an AWS WAF token.
     pub async fn aws_waf(&self, task: AwsWafTask) -> Result<Solution> {
+        self.solve(task).await
+    }
+
+    /// Get an hCaptcha token.
+    pub async fn hcaptcha(&self, task: HCaptchaTask) -> Result<Solution> {
         self.solve(task).await
     }
 

@@ -2,7 +2,7 @@
 
 The official Rust client for the [SkipCap](https://skipcap.io) CAPTCHA solving
 API: image and text CAPTCHAs, grids, reCAPTCHA v2 and v3 (including
-Enterprise), Cloudflare Turnstile and AWS WAF, in one call each.
+Enterprise), Cloudflare Turnstile, AWS WAF and hCaptcha, in one call each.
 
 - One method call per CAPTCHA. You get the answer as soon as it is ready,
   without writing a polling loop.
@@ -18,7 +18,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-skipcap = { git = "https://github.com/skipcap-api/skipcap-rust", tag = "v0.2.0" }
+skipcap = { git = "https://github.com/skipcap-api/skipcap-rust", tag = "v0.3.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -46,7 +46,8 @@ Every method returns a `Solution`:
 | `task_id` | ID of the task, for `report()` and support |
 | `answer` | the text, the grid tiles or the token |
 | `solve_time_ms` | how long solving took, when known |
-| `user_agent` | Turnstile and AWS WAF: the User-Agent to send the token with |
+| `user_agent` | Turnstile, AWS WAF and hCaptcha: the User-Agent to send the token with |
+| `resp_key` | hCaptcha Enterprise: the response key returned alongside the token, or `None` |
 | `request_id` | ID of the API response; quote it when you contact support |
 | `metadata` | every other detail the API returned |
 | `billing` | whether the task was charged: a `Billing` with `charged` and `reason`; `None` when the API did not say |
@@ -279,6 +280,42 @@ async fn main() -> Result<(), skipcap::Error> {
 }
 ```
 
+### hCaptcha
+
+`site_key` (the widget UUID) and `website_url` are required. `task_proxy` is
+optional: without it the token is obtained directly; pass it for a specific IP
+(which is recommended for Enterprise `rqdata` tasks). `is_invisible` marks an
+invisible widget. Pass an `HCaptchaEnterprisePayload` with `enterprise_payload`
+to enable Enterprise mode, with an optional `rqdata` string. `domain` (up to 253
+bytes), `user_agent` (up to 512 bytes, applied when obtaining the token) and
+`fallback_to_actual_ua` (default `true`) are optional. The effective User-Agent
+is returned in `solution.user_agent`, and an Enterprise response key, when
+returned, in `solution.resp_key`. Hash fragments in `website_url` are ignored
+by the API.
+
+```rust,no_run
+use skipcap::{HCaptchaEnterprisePayload, HCaptchaTask, ProxyType, SkipCap, TaskProxy};
+
+#[tokio::main]
+async fn main() -> Result<(), skipcap::Error> {
+    let client = SkipCap::new()?;
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("user", "pass");
+    let task = HCaptchaTask::new(
+        "10000000-ffff-ffff-ffff-000000000001",
+        "https://example.com/register",
+    )
+    .task_proxy(proxy)
+    .is_invisible(false)
+    .enterprise_payload(HCaptchaEnterprisePayload::new().rqdata("rqdata-value"))
+    .domain("hcaptcha.com")
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ...")
+    .fallback_to_actual_ua(true);
+    let solution = client.hcaptcha(task).await?;
+    println!("{} {:?} {:?}", solution.answer, solution.user_agent, solution.resp_key);
+    Ok(())
+}
+```
+
 ### Any task with `solve()`
 
 The methods above call `solve()`, which takes a task of any kind. Build the task
@@ -309,7 +346,7 @@ waiting for the same task, and returns as soon as the answer is ready. It never
 sends a second task while waiting.
 
 The wait ends with the deadline of the call: 70 seconds for image, text and
-grid tasks, 300 seconds for reCAPTCHA, Turnstile and AWS WAF. Then
+grid tasks, 300 seconds for reCAPTCHA, Turnstile, AWS WAF and hCaptcha. Then
 `Error::DeadlineExceeded` is returned. For image, text and grid tasks, if the
 task does not finish within the server wait, it fails with `Error::TaskFailed`
 and code `solve_timeout` (`codes::SOLVE_TIMEOUT`). Set your own deadline with
@@ -596,7 +633,7 @@ all its requests and pauses.
 | `long_request` | 75 s | a request that waits for the answer (`solve`, `result_with_wait`); keep it at 65–75 s, below 10 s it is refused |
 | `request` | 30 s | every other request |
 | `image_deadline` | 70 s | `solve()` of image, text and grid tasks |
-| `token_deadline` | 300 s | `solve()` of reCAPTCHA, Turnstile and AWS WAF, and `wait()` without an interval |
+| `token_deadline` | 300 s | `solve()` of reCAPTCHA, Turnstile, AWS WAF and hCaptcha, and `wait()` without an interval |
 | `poll_deadline` | 180 s | `wait_with()` with an interval |
 
 Change them for one client with `Timeouts`, for one call with

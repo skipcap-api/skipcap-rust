@@ -561,6 +561,108 @@ impl AwsWafTask {
     }
 }
 
+/// Optional hCaptcha Enterprise payload. Passing it in [`HCaptchaTask`] enables
+/// Enterprise mode; `rqdata` is optional. `Debug` does not show `rqdata`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct HCaptchaEnterprisePayload {
+    rqdata: Option<String>,
+}
+
+impl fmt::Debug for HCaptchaEnterprisePayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HCaptchaEnterprisePayload")
+            .field("rqdata", &self.rqdata.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+impl HCaptchaEnterprisePayload {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Optional Enterprise `rqdata` string.
+    pub fn rqdata(mut self, value: impl Into<String>) -> Self {
+        self.rqdata = Some(value.into());
+        self
+    }
+}
+
+/// hCaptcha: a token for a standard, invisible or Enterprise widget.
+///
+/// `site_key` (a UUID) and `website_url` must not be empty or whitespace-only.
+/// `task_proxy` is optional: without it the token is obtained directly; pass
+/// it for a specific IP, which is recommended for Enterprise `rqdata` tasks.
+/// `enterprise_payload` enables Enterprise mode. `user_agent` is applied when
+/// obtaining the token, and the effective User-Agent is returned in
+/// `solution.user_agent`. Hash fragments in `website_url` are ignored by the
+/// API.
+#[derive(Debug, Clone)]
+pub struct HCaptchaTask {
+    site_key: String,
+    website_url: String,
+    task_proxy: Option<TaskProxy>,
+    is_invisible: Option<bool>,
+    enterprise_payload: Option<HCaptchaEnterprisePayload>,
+    domain: Option<String>,
+    user_agent: Option<String>,
+    fallback_to_actual_ua: Option<bool>,
+}
+
+impl HCaptchaTask {
+    /// `site_key` (a UUID) and `website_url` must not be empty or
+    /// whitespace-only; invalid values fail the call before any request.
+    pub fn new(site_key: impl Into<String>, website_url: impl Into<String>) -> Self {
+        Self {
+            site_key: site_key.into(),
+            website_url: website_url.into(),
+            task_proxy: None,
+            is_invisible: None,
+            enterprise_payload: None,
+            domain: None,
+            user_agent: None,
+            fallback_to_actual_ua: None,
+        }
+    }
+
+    /// Optional. Without a proxy the token is obtained directly; a proxy is
+    /// recommended for Enterprise `rqdata` tasks.
+    pub fn task_proxy(mut self, value: TaskProxy) -> Self {
+        self.task_proxy = Some(value);
+        self
+    }
+
+    pub fn is_invisible(mut self, value: bool) -> Self {
+        self.is_invisible = Some(value);
+        self
+    }
+
+    /// Passing a payload enables Enterprise mode.
+    pub fn enterprise_payload(mut self, value: HCaptchaEnterprisePayload) -> Self {
+        self.enterprise_payload = Some(value);
+        self
+    }
+
+    pub fn domain(mut self, value: impl Into<String>) -> Self {
+        self.domain = Some(value.into());
+        self
+    }
+
+    /// Optional. Applied when obtaining the token; the effective User-Agent is
+    /// returned in `solution.user_agent`.
+    pub fn user_agent(mut self, value: impl Into<String>) -> Self {
+        self.user_agent = Some(value.into());
+        self
+    }
+
+    /// Whether the effective User-Agent may fall back when a custom
+    /// `user_agent` cannot be applied verbatim. Defaults to `true`.
+    pub fn fallback_to_actual_ua(mut self, value: bool) -> Self {
+        self.fallback_to_actual_ua = Some(value);
+        self
+    }
+}
+
 /// A task of any kind, for [`SkipCap::solve`](crate::SkipCap::solve) and
 /// [`SkipCap::submit`](crate::SkipCap::submit).
 #[derive(Debug, Clone)]
@@ -573,6 +675,7 @@ pub enum Task {
     RecaptchaV3(RecaptchaV3Task),
     Turnstile(TurnstileTask),
     AwsWaf(AwsWafTask),
+    HCaptcha(HCaptchaTask),
 }
 
 impl From<ImageTask> for Task {
@@ -617,6 +720,12 @@ impl From<AwsWafTask> for Task {
     }
 }
 
+impl From<HCaptchaTask> for Task {
+    fn from(task: HCaptchaTask) -> Self {
+        Self::HCaptcha(task)
+    }
+}
+
 impl Task {
     /// The wire name of the task kind.
     pub(crate) fn kind(&self) -> &'static str {
@@ -628,6 +737,7 @@ impl Task {
             Self::RecaptchaV3(_) => "recaptcha_v3",
             Self::Turnstile(_) => "turnstile",
             Self::AwsWaf(_) => "aws_waf",
+            Self::HCaptcha(_) => "hcaptcha",
         }
     }
 
@@ -758,6 +868,51 @@ impl Task {
                 );
                 with_options(
                     fields([("type", kind.into()), ("website_url", website_url.into())]),
+                    options,
+                )
+            }
+            Self::HCaptcha(task) => {
+                let site_key = task.site_key.trim();
+                if site_key.is_empty() {
+                    return Err(Error::InvalidArgument(
+                        "site_key must not be empty".to_owned(),
+                    ));
+                }
+                let website_url = task.website_url.trim();
+                if website_url.is_empty() {
+                    return Err(Error::InvalidArgument(
+                        "website_url must not be empty".to_owned(),
+                    ));
+                }
+                let mut options = Map::new();
+                put(&mut options, "proxy", proxy_body(task.task_proxy.as_ref())?);
+                put(&mut options, "is_invisible", task.is_invisible);
+                if let Some(payload) = &task.enterprise_payload {
+                    let mut enterprise = Map::new();
+                    put(
+                        &mut enterprise,
+                        "rqdata",
+                        trimmed(payload.rqdata.as_deref()),
+                    );
+                    options.insert("enterprise_payload".to_owned(), Value::Object(enterprise));
+                }
+                put(&mut options, "domain", trimmed(task.domain.as_deref()));
+                put(
+                    &mut options,
+                    "user_agent",
+                    trimmed(task.user_agent.as_deref()),
+                );
+                put(
+                    &mut options,
+                    "fallback_to_actual_ua",
+                    task.fallback_to_actual_ua,
+                );
+                with_options(
+                    fields([
+                        ("type", kind.into()),
+                        ("site_key", site_key.into()),
+                        ("website_url", website_url.into()),
+                    ]),
                     options,
                 )
             }

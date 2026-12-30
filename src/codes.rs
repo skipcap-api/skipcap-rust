@@ -65,6 +65,7 @@ pub const SOLVER_NOT_CONFIGURED: &str = "solver_not_configured";
 pub const RECAPTCHA_NOT_CONFIGURED: &str = "recaptcha_not_configured";
 pub const TURNSTILE_NOT_CONFIGURED: &str = "turnstile_not_configured";
 pub const AWS_WAF_NOT_CONFIGURED: &str = "aws_waf_not_configured";
+pub const HCAPTCHA_NOT_CONFIGURED: &str = "hcaptcha_not_configured";
 pub const ERROR_NO_SLOT_AVAILABLE: &str = "ERROR_NO_SLOT_AVAILABLE";
 pub const ERROR_INTERNAL_ERROR: &str = "ERROR_INTERNAL_ERROR";
 
@@ -122,6 +123,7 @@ pub const ALL: &[&str] = &[
     RECAPTCHA_NOT_CONFIGURED,
     TURNSTILE_NOT_CONFIGURED,
     AWS_WAF_NOT_CONFIGURED,
+    HCAPTCHA_NOT_CONFIGURED,
     ERROR_NO_SLOT_AVAILABLE,
     ERROR_INTERNAL_ERROR,
 ];

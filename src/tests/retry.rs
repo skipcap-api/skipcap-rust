@@ -4,8 +4,8 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    AwsWafTask, ImageTask, ProxyType, RecaptchaV2Task, SolveOptions, SubmitOptions, TaskProxy,
-    TextTask, Timeouts, TurnstileTask, Verdict, codes,
+    AwsWafTask, HCaptchaEnterprisePayload, HCaptchaTask, ImageTask, ProxyType, RecaptchaV2Task,
+    SolveOptions, SubmitOptions, TaskProxy, TextTask, Timeouts, TurnstileTask, Verdict, codes,
 };
 
 fn no_key(server: &Server) -> (SkipCap, Arc<FakeClock>) {
@@ -127,6 +127,10 @@ async fn never_repeated_not_configured_409_and_other_4xx() {
         ),
         (
             api_error(503, codes::AWS_WAF_NOT_CONFIGURED),
+            ApiErrorKind::Server,
+        ),
+        (
+            api_error(503, codes::HCAPTCHA_NOT_CONFIGURED),
             ApiErrorKind::Server,
         ),
         (api_error(409, "task_not_completed"), ApiErrorKind::Other),
@@ -309,8 +313,15 @@ async fn error_texts_and_debug_output_never_carry_secrets() {
     let task = TurnstileTask::new("0x4AAA", "https://example.com/").task_proxy(proxy.clone());
     let v2_task = RecaptchaV2Task::new("6LeIx", "https://example.com/").task_proxy(proxy.clone());
     let aws_waf_task = AwsWafTask::new("https://example.com/", proxy.clone());
+    let hcaptcha_task = HCaptchaTask::new(
+        "10000000-ffff-ffff-ffff-000000000001",
+        "https://example.com/register",
+    )
+    .task_proxy(proxy.clone())
+    .enterprise_payload(HCaptchaEnterprisePayload::new().rqdata("secret-rqdata"));
     errors.push(skipcap.turnstile(task.clone()).await.unwrap_err());
     errors.push(skipcap.aws_waf(aws_waf_task.clone()).await.unwrap_err());
+    errors.push(skipcap.hcaptcha(hcaptcha_task.clone()).await.unwrap_err());
 
     for error in &errors {
         for text in [
@@ -320,6 +331,7 @@ async fn error_texts_and_debug_output_never_carry_secrets() {
         ] {
             assert!(!text.contains(API_KEY), "{text}");
             assert!(!text.contains("secret-pass"), "{text}");
+            assert!(!text.contains("secret-rqdata"), "{text}");
             assert!(!text.contains("proxy-user"), "{text}");
         }
     }
@@ -335,6 +347,7 @@ async fn error_texts_and_debug_output_never_carry_secrets() {
         format!("{task:?}"),
         format!("{v2_task:?}"),
         format!("{aws_waf_task:?}"),
+        format!("{hcaptcha_task:?}"),
         format!("{proxy:?}"),
         format!("{proxy:#?}"),
         format!("{image:?}"),
@@ -344,6 +357,7 @@ async fn error_texts_and_debug_output_never_carry_secrets() {
             API_KEY,
             "secret-token",
             "secret-pass",
+            "secret-rqdata",
             "PNG-secret",
             "c2VjcmV0LWltYWdl",
         ] {

@@ -1,9 +1,9 @@
 [package]
 name = "skipcap"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Official SkipCap API client: image, text, grid, reCAPTCHA v2/v3, Cloudflare Turnstile and AWS WAF."
+description = "Official SkipCap API client: image, text, grid, reCAPTCHA v2/v3, Cloudflare Turnstile, AWS WAF and hCaptcha."
 license = "MIT OR Apache-2.0"
 authors = ["SkipCap <support@skipcap.io>"]
 homepage = "https://skipcap.io"

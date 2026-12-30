@@ -98,6 +98,7 @@ fn readme_examples_run_against_a_mocked_api() {
     turnstile::run();
     challenge_page::run();
     aws_waf::run();
+    hcaptcha::run();
     any_task::run();
     deadline::run();
     submit_and_wait::run();
@@ -309,6 +310,29 @@ async fn main() -> Result<(), skipcap::Error> {
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ...");
     let solution = client.aws_waf(task).await?;
     println!("{} {:?}", solution.answer, solution.user_agent);
+    Ok(())
+}
+});
+
+example!(hcaptcha {
+use skipcap::{HCaptchaEnterprisePayload, HCaptchaTask, ProxyType, SkipCap, TaskProxy};
+
+#[tokio::main]
+async fn main() -> Result<(), skipcap::Error> {
+    let client = SkipCap::new()?;
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("user", "pass");
+    let task = HCaptchaTask::new(
+        "10000000-ffff-ffff-ffff-000000000001",
+        "https://example.com/register",
+    )
+    .task_proxy(proxy)
+    .is_invisible(false)
+    .enterprise_payload(HCaptchaEnterprisePayload::new().rqdata("rqdata-value"))
+    .domain("hcaptcha.com")
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ...")
+    .fallback_to_actual_ua(true);
+    let solution = client.hcaptcha(task).await?;
+    println!("{} {:?} {:?}", solution.answer, solution.user_agent, solution.resp_key);
     Ok(())
 }
 });
