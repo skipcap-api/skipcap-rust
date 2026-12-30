@@ -44,6 +44,9 @@ pub(crate) struct Reply {
     /// The API key and the login and password of the task proxy, kept out of
     /// errors.
     secrets: Vec<String>,
+    /// Non-empty credentials of any length, redacted when echoed under explicit
+    /// JSON credential keys (`password`, `login`, etc.).
+    exact_field_secrets: Vec<String>,
 }
 
 /// A request that got no HTTP answer.
@@ -107,10 +110,22 @@ impl Reply {
             Value::String(text) => *text = self.redact(text),
             Value::Array(items) => items.iter_mut().for_each(|item| self.redact_value(item)),
             // The SDK reads the task ID of a 504 from the stored body.
-            Value::Object(map) => map
-                .iter_mut()
-                .filter(|(name, _)| name.as_str() != "task_id")
-                .for_each(|(_, item)| self.redact_value(item)),
+            Value::Object(map) => {
+                for (name, item) in map.iter_mut() {
+                    if name.as_str() == "task_id" {
+                        continue;
+                    }
+                    if is_sensitive_credential_field(name) {
+                        if let Value::String(text) = item {
+                            if self.exact_field_secrets.iter().any(|s| s == text) {
+                                *text = REDACTED.to_owned();
+                                continue;
+                            }
+                        }
+                    }
+                    self.redact_value(item);
+                }
+            }
             _ => {}
         }
     }
@@ -278,9 +293,17 @@ impl Transport {
             }
         };
         let json = serde_json::from_str(&text).ok();
-        let secrets = std::iter::once(self.api_key.clone())
+        let raw_secrets: Vec<String> = std::iter::once(self.api_key.clone())
             .chain(request.proxy_secrets())
+            .collect();
+        let secrets = raw_secrets
+            .iter()
             .filter(|secret| secret.chars().count() >= MIN_SECRET_CHARS)
+            .cloned()
+            .collect();
+        let exact_field_secrets = raw_secrets
+            .into_iter()
+            .filter(|secret| !secret.is_empty())
             .collect();
         Ok(Outcome::Reply(Reply {
             status,
@@ -289,6 +312,7 @@ impl Transport {
             request_id,
             retry_after,
             secrets,
+            exact_field_secrets,
         }))
     }
 
@@ -352,6 +376,18 @@ fn balance_limited(request: &Request<'_>, outcome: &Outcome) -> bool {
 fn cut_balance_limit(request: &Request<'_>, outcome: &Outcome) -> bool {
     request.path == "/api/balance"
         && matches!(outcome, Outcome::Reply(reply) if reply.status == 429 && reply.text.is_empty())
+}
+
+fn is_sensitive_credential_field(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "password"
+            | "proxy_password"
+            | "proxypassword"
+            | "login"
+            | "proxy_login"
+            | "proxylogin"
+    )
 }
 
 impl Request<'_> {

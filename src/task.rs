@@ -358,6 +358,10 @@ fn proxy_body(proxy: Option<&TaskProxy>) -> Result<Option<Value>> {
     proxy.map(TaskProxy::body).transpose()
 }
 
+fn trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
 /// reCAPTCHA v2, including reCAPTCHA Enterprise checkbox keys.
 #[derive(Debug, Clone)]
 pub struct RecaptchaV2Task {
@@ -465,6 +469,98 @@ impl TurnstileTask {
     }
 }
 
+/// AWS WAF: a token for a site protected by AWS WAF.
+///
+/// For a challenge response pass [`key`](Self::key), [`iv`](Self::iv) and
+/// [`context`](Self::context) together; leaving all three empty requests a
+/// token for the URL only. [`challenge_script`](Self::challenge_script),
+/// [`captcha_script`](Self::captcha_script) and [`user_agent`](Self::user_agent)
+/// are optional. Unlike Turnstile, `user_agent` is applied when obtaining the
+/// token, and the effective User-Agent is returned in `solution.user_agent`.
+/// Challenge parameters (`key`, `iv`, `context`) are valid once, so a failed
+/// task that includes them is not sent again automatically.
+#[derive(Clone)]
+pub struct AwsWafTask {
+    website_url: String,
+    task_proxy: TaskProxy,
+    key: Option<String>,
+    iv: Option<String>,
+    context: Option<String>,
+    challenge_script: Option<String>,
+    captcha_script: Option<String>,
+    user_agent: Option<String>,
+}
+
+impl fmt::Debug for AwsWafTask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AwsWafTask")
+            .field("website_url", &self.website_url)
+            .field("task_proxy", &self.task_proxy)
+            .field("key", &self.key.as_ref().map(|_| "[redacted]"))
+            .field("iv", &self.iv.as_ref().map(|_| "[redacted]"))
+            .field("context", &self.context.as_ref().map(|_| "[redacted]"))
+            .field("challenge_script", &self.challenge_script)
+            .field("captcha_script", &self.captcha_script)
+            .field("user_agent", &self.user_agent)
+            .finish()
+    }
+}
+
+impl AwsWafTask {
+    /// `website_url` must not be empty or whitespace-only. `task_proxy` is
+    /// required and validated before any request.
+    pub fn new(website_url: impl Into<String>, task_proxy: TaskProxy) -> Self {
+        Self {
+            website_url: website_url.into(),
+            task_proxy,
+            key: None,
+            iv: None,
+            context: None,
+            challenge_script: None,
+            captcha_script: None,
+            user_agent: None,
+        }
+    }
+
+    pub fn key(mut self, value: impl Into<String>) -> Self {
+        self.key = Some(value.into());
+        self
+    }
+
+    pub fn iv(mut self, value: impl Into<String>) -> Self {
+        self.iv = Some(value.into());
+        self
+    }
+
+    pub fn context(mut self, value: impl Into<String>) -> Self {
+        self.context = Some(value.into());
+        self
+    }
+
+    pub fn challenge_script(mut self, value: impl Into<String>) -> Self {
+        self.challenge_script = Some(value.into());
+        self
+    }
+
+    pub fn captcha_script(mut self, value: impl Into<String>) -> Self {
+        self.captcha_script = Some(value.into());
+        self
+    }
+
+    /// Optional. Applied when obtaining the token; the effective User-Agent
+    /// is returned in `solution.user_agent`.
+    pub fn user_agent(mut self, value: impl Into<String>) -> Self {
+        self.user_agent = Some(value.into());
+        self
+    }
+
+    pub(crate) fn has_challenge_params(&self) -> bool {
+        trimmed(self.key.as_deref()).is_some()
+            || trimmed(self.iv.as_deref()).is_some()
+            || trimmed(self.context.as_deref()).is_some()
+    }
+}
+
 /// A task of any kind, for [`SkipCap::solve`](crate::SkipCap::solve) and
 /// [`SkipCap::submit`](crate::SkipCap::submit).
 #[derive(Debug, Clone)]
@@ -476,6 +572,7 @@ pub enum Task {
     RecaptchaV2(RecaptchaV2Task),
     RecaptchaV3(RecaptchaV3Task),
     Turnstile(TurnstileTask),
+    AwsWaf(AwsWafTask),
 }
 
 impl From<ImageTask> for Task {
@@ -514,6 +611,12 @@ impl From<TurnstileTask> for Task {
     }
 }
 
+impl From<AwsWafTask> for Task {
+    fn from(task: AwsWafTask) -> Self {
+        Self::AwsWaf(task)
+    }
+}
+
 impl Task {
     /// The wire name of the task kind.
     pub(crate) fn kind(&self) -> &'static str {
@@ -524,6 +627,7 @@ impl Task {
             Self::RecaptchaV2(_) => "recaptcha_v2",
             Self::RecaptchaV3(_) => "recaptcha_v3",
             Self::Turnstile(_) => "turnstile",
+            Self::AwsWaf(_) => "aws_waf",
         }
     }
 
@@ -532,12 +636,13 @@ impl Task {
         matches!(self, Self::Image(_) | Self::Text(_) | Self::Grid(_))
     }
 
-    /// The parameters of a challenge page are valid for one attempt only.
+    /// Challenge parameters are valid for one attempt only.
     pub(crate) fn is_resendable(&self) -> bool {
-        !matches!(
-            self,
-            Self::Turnstile(task) if task.page_data.as_deref().is_some_and(|v| !v.is_empty())
-        )
+        match self {
+            Self::Turnstile(task) => !task.page_data.as_deref().is_some_and(|v| !v.is_empty()),
+            Self::AwsWaf(task) => !task.has_challenge_params(),
+            _ => true,
+        }
     }
 
     /// The JSON body of `POST /api/solve` and `POST /api/submit`.
@@ -609,6 +714,50 @@ impl Task {
                         ("site_key", task.site_key.clone().into()),
                         ("page_url", task.page_url.clone().into()),
                     ]),
+                    options,
+                )
+            }
+            Self::AwsWaf(task) => {
+                let website_url = task.website_url.trim();
+                if website_url.is_empty() {
+                    return Err(Error::InvalidArgument(
+                        "website_url must not be empty".to_owned(),
+                    ));
+                }
+                let key = trimmed(task.key.as_deref());
+                let iv = trimmed(task.iv.as_deref());
+                let context = trimmed(task.context.as_deref());
+                let challenge_count = usize::from(key.is_some())
+                    + usize::from(iv.is_some())
+                    + usize::from(context.is_some());
+                if challenge_count != 0 && challenge_count != 3 {
+                    return Err(Error::InvalidArgument(
+                        "key, iv and context must all be provided together or all omitted"
+                            .to_owned(),
+                    ));
+                }
+                let mut options = Map::new();
+                options.insert("proxy".to_owned(), task.task_proxy.body()?);
+                put(&mut options, "key", key);
+                put(&mut options, "iv", iv);
+                put(&mut options, "context", context);
+                put(
+                    &mut options,
+                    "challenge_script",
+                    trimmed(task.challenge_script.as_deref()),
+                );
+                put(
+                    &mut options,
+                    "captcha_script",
+                    trimmed(task.captcha_script.as_deref()),
+                );
+                put(
+                    &mut options,
+                    "user_agent",
+                    trimmed(task.user_agent.as_deref()),
+                );
+                with_options(
+                    fields([("type", kind.into()), ("website_url", website_url.into())]),
                     options,
                 )
             }

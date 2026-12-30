@@ -19,8 +19,8 @@ pub use reqwest;
 
 pub use error::{ApiError, ApiErrorKind, Error, Result};
 pub use task::{
-    GridTask, Image, ImageTask, Numeric, ProxyType, RecaptchaV2Task, RecaptchaV3Task, Task,
-    TaskProxy, TextTask, TurnstileTask,
+    AwsWafTask, GridTask, Image, ImageTask, Numeric, ProxyType, RecaptchaV2Task, RecaptchaV3Task,
+    Task, TaskProxy, TextTask, TurnstileTask,
 };
 
 #[cfg(test)]

@@ -1,16 +1,16 @@
 [package]
 name = "skipcap"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Official SkipCap API client: image, text, grid, reCAPTCHA v2/v3 and Cloudflare Turnstile."
+description = "Official SkipCap API client: image, text, grid, reCAPTCHA v2/v3, Cloudflare Turnstile and AWS WAF."
 license = "MIT OR Apache-2.0"
 authors = ["SkipCap <support@skipcap.io>"]
 homepage = "https://skipcap.io"
 repository = "https://github.com/skipcap-api/skipcap-rust"
 documentation = "https://docs.rs/skipcap"
 readme = "README.md"
-keywords = ["skipcap", "captcha", "recaptcha", "turnstile", "captcha-solver"]
+keywords = ["skipcap", "captcha", "recaptcha", "turnstile", "aws-waf"]
 categories = ["api-bindings", "web-programming::http-client"]
 include = ["src/**/*.rs", "tests/**/*.rs", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
 

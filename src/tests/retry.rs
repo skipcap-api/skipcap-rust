@@ -4,8 +4,8 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    ImageTask, ProxyType, RecaptchaV2Task, SolveOptions, SubmitOptions, TaskProxy, TextTask,
-    Timeouts, TurnstileTask, Verdict,
+    AwsWafTask, ImageTask, ProxyType, RecaptchaV2Task, SolveOptions, SubmitOptions, TaskProxy,
+    TextTask, Timeouts, TurnstileTask, Verdict, codes,
 };
 
 fn no_key(server: &Server) -> (SkipCap, Arc<FakeClock>) {
@@ -125,9 +125,17 @@ async fn never_repeated_not_configured_409_and_other_4xx() {
             api_error(503, "recaptcha_not_configured"),
             ApiErrorKind::Server,
         ),
+        (
+            api_error(503, codes::AWS_WAF_NOT_CONFIGURED),
+            ApiErrorKind::Server,
+        ),
         (api_error(409, "task_not_completed"), ApiErrorKind::Other),
         (
             api_error(422, "invalid_page_url"),
+            ApiErrorKind::InvalidRequest,
+        ),
+        (
+            api_error(422, codes::INVALID_PARAMS),
             ApiErrorKind::InvalidRequest,
         ),
         (
@@ -300,7 +308,9 @@ async fn error_texts_and_debug_output_never_carry_secrets() {
         .credentials("proxy-user", "secret-pass");
     let task = TurnstileTask::new("0x4AAA", "https://example.com/").task_proxy(proxy.clone());
     let v2_task = RecaptchaV2Task::new("6LeIx", "https://example.com/").task_proxy(proxy.clone());
+    let aws_waf_task = AwsWafTask::new("https://example.com/", proxy.clone());
     errors.push(skipcap.turnstile(task.clone()).await.unwrap_err());
+    errors.push(skipcap.aws_waf(aws_waf_task.clone()).await.unwrap_err());
 
     for error in &errors {
         for text in [
@@ -324,6 +334,7 @@ async fn error_texts_and_debug_output_never_carry_secrets() {
         format!("{solution:?}"),
         format!("{task:?}"),
         format!("{v2_task:?}"),
+        format!("{aws_waf_task:?}"),
         format!("{proxy:?}"),
         format!("{proxy:#?}"),
         format!("{image:?}"),

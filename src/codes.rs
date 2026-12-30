@@ -27,6 +27,7 @@ pub const UNSUPPORTED_RECAPTCHA_OPTION: &str = "unsupported_recaptcha_option";
 pub const MISSING_TURNSTILE_PARAMS: &str = "missing_turnstile_params";
 pub const INVALID_TURNSTILE_PARAMS: &str = "invalid_turnstile_params";
 pub const FORBIDDEN_TURNSTILE_DESTINATION: &str = "forbidden_turnstile_destination";
+pub const INVALID_PARAMS: &str = "invalid_params";
 pub const INVALID_PROXY: &str = "invalid_proxy";
 pub const MISSING_TASK_ID: &str = "missing_task_id";
 pub const INVALID_WAIT: &str = "invalid_wait";
@@ -63,6 +64,7 @@ pub const UNKNOWN_STATUS: &str = "unknown_status";
 pub const SOLVER_NOT_CONFIGURED: &str = "solver_not_configured";
 pub const RECAPTCHA_NOT_CONFIGURED: &str = "recaptcha_not_configured";
 pub const TURNSTILE_NOT_CONFIGURED: &str = "turnstile_not_configured";
+pub const AWS_WAF_NOT_CONFIGURED: &str = "aws_waf_not_configured";
 pub const ERROR_NO_SLOT_AVAILABLE: &str = "ERROR_NO_SLOT_AVAILABLE";
 pub const ERROR_INTERNAL_ERROR: &str = "ERROR_INTERNAL_ERROR";
 
@@ -89,6 +91,7 @@ pub const ALL: &[&str] = &[
     MISSING_TURNSTILE_PARAMS,
     INVALID_TURNSTILE_PARAMS,
     FORBIDDEN_TURNSTILE_DESTINATION,
+    INVALID_PARAMS,
     INVALID_PROXY,
     MISSING_TASK_ID,
     INVALID_WAIT,
@@ -118,6 +121,7 @@ pub const ALL: &[&str] = &[
     SOLVER_NOT_CONFIGURED,
     RECAPTCHA_NOT_CONFIGURED,
     TURNSTILE_NOT_CONFIGURED,
+    AWS_WAF_NOT_CONFIGURED,
     ERROR_NO_SLOT_AVAILABLE,
     ERROR_INTERNAL_ERROR,
 ];

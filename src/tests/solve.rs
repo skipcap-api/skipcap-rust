@@ -5,8 +5,8 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    GridTask, ImageTask, Numeric, ProxyType, RecaptchaV3Task, SolveOptions, Task, TaskProxy,
-    TextTask, TurnstileTask,
+    AwsWafTask, GridTask, ImageTask, Numeric, ProxyType, RecaptchaV3Task, SolveOptions, Task,
+    TaskProxy, TextTask, TurnstileTask,
 };
 
 fn is_uuid_v4(value: &str) -> bool {
@@ -48,7 +48,7 @@ async fn completed_gives_a_solution_in_one_request() {
         }))
     );
     assert!(is_uuid_v4(call.header("Idempotency-Key").unwrap()));
-    assert_eq!(call.header("User-Agent"), Some("skipcap-rust/0.1.1"));
+    assert_eq!(call.header("User-Agent"), Some("skipcap-rust/0.2.0"));
     assert_eq!(
         call.header("Authorization"),
         Some(&*format!("Bearer {API_KEY}"))
@@ -384,4 +384,197 @@ async fn timeout_504_without_task_id_returns_api_error() {
     assert_eq!(kind(&error), Some(ApiErrorKind::Server));
     assert_eq!(error.code(), Some("solve_timeout"));
     assert_eq!(server.paths(), ["POST /api/solve"]);
+}
+
+#[tokio::test]
+async fn aws_waf_url_only_encodes_trimmed_url_and_allows_resend() {
+    let server = Server::replies(vec![
+        failed("ERROR_CAPTCHA_UNSOLVABLE"),
+        completed_with(
+            "aws-waf-token",
+            json!({"user_agent": "Mozilla/5.0 effective"}),
+        ),
+    ])
+    .await;
+    let (skipcap, clock) = client(&server);
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("user", "pass");
+    let task = AwsWafTask::new("  https://example.com/protected  ", proxy)
+        .key("   ")
+        .iv("")
+        .challenge_script(" ")
+        .captcha_script("")
+        .user_agent("   ");
+    let solution = skipcap.aws_waf(task).await.unwrap();
+    assert_eq!(solution.answer, "aws-waf-token");
+    assert_eq!(
+        solution.user_agent.as_deref(),
+        Some("Mozilla/5.0 effective")
+    );
+    assert_eq!(clock.sleeps(), [10.0]);
+    let calls = server.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].body,
+        Some(json!({
+            "type": "aws_waf",
+            "website_url": "https://example.com/protected",
+            "options": {
+                "proxy": {"type": "http", "host": "203.0.113.7", "port": 8080, "login": "user", "password": "pass"},
+            },
+        }))
+    );
+}
+
+#[tokio::test]
+async fn aws_waf_challenge_params_encode_and_are_not_resent() {
+    let server = Server::replies(vec![failed("ERROR_CAPTCHA_UNSOLVABLE"), completed("ok")]).await;
+    let (skipcap, _) = client(&server);
+    let proxy = TaskProxy::new(ProxyType::Socks5, "203.0.113.7", 1080);
+    let task = AwsWafTask::new(" https://example.com/ ", proxy)
+        .key(" k-val ")
+        .iv(" iv-val ")
+        .context(" ctx-val ")
+        .challenge_script(" https://example.com/challenge.js ")
+        .captcha_script(" https://example.com/captcha.js ")
+        .user_agent(" Mozilla/5.0 custom ");
+    let error = skipcap.aws_waf(task).await.unwrap_err();
+    assert!(matches!(error, Error::TaskFailed { .. }));
+    let calls = server.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].body,
+        Some(json!({
+            "type": "aws_waf",
+            "website_url": "https://example.com/",
+            "options": {
+                "proxy": {"type": "socks5", "host": "203.0.113.7", "port": 1080},
+                "key": "k-val",
+                "iv": "iv-val",
+                "context": "ctx-val",
+                "challenge_script": "https://example.com/challenge.js",
+                "captcha_script": "https://example.com/captcha.js",
+                "user_agent": "Mozilla/5.0 custom",
+            },
+        }))
+    );
+}
+
+#[tokio::test]
+async fn aws_waf_uses_token_deadline_and_supports_submit() {
+    let clock = Arc::new(crate::clock::fake::FakeClock::new());
+    let shared = clock.clone();
+    let server = Server::start(move |call| {
+        if call.path == "/api/submit" {
+            return processing();
+        }
+        if call.path == "/api/solve" {
+            shared.advance(secs(60));
+            return solve_timeout();
+        }
+        shared.advance(secs(call.query["wait"].parse().unwrap()));
+        processing()
+    })
+    .await;
+    let timeouts = crate::Timeouts {
+        image_deadline: secs(65),
+        token_deadline: secs(100),
+        ..crate::Timeouts::default()
+    };
+    let skipcap = builder(&server)
+        .timeouts(timeouts)
+        .clock(Clock::Fake(clock))
+        .build()
+        .unwrap();
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080);
+    let task_id = skipcap
+        .submit(AwsWafTask::new("https://example.com/", proxy.clone()))
+        .await
+        .unwrap();
+    assert_eq!(task_id, TASK_ID);
+    let error = skipcap
+        .aws_waf(AwsWafTask::new("https://example.com/", proxy))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::DeadlineExceeded { .. }));
+    let waits: Vec<_> = results(&server)
+        .iter()
+        .map(|c| c.query["wait"].clone())
+        .collect();
+    assert_eq!(waits, ["40"]);
+}
+
+#[tokio::test]
+async fn aws_waf_invalid_arguments_fail_before_any_request() {
+    let server = Server::replies(vec![completed("ok")]).await;
+    let (skipcap, _) = client(&server);
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080);
+    let bad_proxy = TaskProxy::new(ProxyType::Http, "   ", 8080);
+    let tasks = [
+        AwsWafTask::new("", proxy.clone()),
+        AwsWafTask::new("   \t\n", proxy.clone()),
+        AwsWafTask::new("https://example.com/", bad_proxy),
+        AwsWafTask::new("https://example.com/", proxy.clone()).key("k"),
+        AwsWafTask::new("https://example.com/", proxy.clone()).iv("iv"),
+        AwsWafTask::new("https://example.com/", proxy.clone()).context("ctx"),
+        AwsWafTask::new("https://example.com/", proxy.clone())
+            .key("k")
+            .iv("iv")
+            .context("   "),
+        AwsWafTask::new("https://example.com/", proxy.clone())
+            .key("k")
+            .iv("")
+            .context("ctx"),
+        AwsWafTask::new("https://example.com/", proxy)
+            .key(" ")
+            .iv("iv")
+            .context("ctx"),
+    ];
+    for task in tasks {
+        let error = skipcap.aws_waf(task).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+    }
+    assert!(server.calls().is_empty());
+}
+
+#[tokio::test]
+async fn aws_waf_debug_and_short_json_credentials_are_redacted() {
+    let short_proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("usr", "pass");
+    let task = AwsWafTask::new("https://example.com/", short_proxy.clone())
+        .key("secret-key")
+        .iv("secret-iv")
+        .context("secret-ctx");
+    let debug = format!("{task:?}");
+    for secret in ["secret-key", "secret-iv", "secret-ctx", "usr", "pass"] {
+        assert!(!debug.contains(secret), "AwsWafTask Debug leaked {secret}: {debug}");
+    }
+
+    let server = Server::replies(vec![Reply::json(
+        422,
+        json!({
+            "error": {
+                "code": "invalid_proxy",
+                "message": "bad proxy",
+                "proxy": {"login": "usr", "password": "pass"}
+            }
+        }),
+    )])
+    .await;
+    let (skipcap, _) = client(&server);
+    let err = skipcap
+        .aws_waf(AwsWafTask::new("https://example.com/", short_proxy))
+        .await
+        .unwrap_err();
+    let Error::Api(api_err) = err else {
+        panic!("expected ApiError, got {err:?}");
+    };
+    assert_eq!(
+        api_err.body(),
+        &json!({
+            "error": {
+                "code": "invalid_proxy",
+                "message": "bad proxy",
+                "proxy": {"login": "[redacted]", "password": "[redacted]"}
+            }
+        })
+    );
 }

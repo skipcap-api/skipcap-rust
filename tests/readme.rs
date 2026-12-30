@@ -97,6 +97,7 @@ fn readme_examples_run_against_a_mocked_api() {
     recaptcha_v3::run();
     turnstile::run();
     challenge_page::run();
+    aws_waf::run();
     any_task::run();
     deadline::run();
     submit_and_wait::run();
@@ -264,7 +265,7 @@ use skipcap::{SkipCap, TurnstileTask};
 #[tokio::main]
 async fn main() -> Result<(), skipcap::Error> {
     let client = SkipCap::new()?;
-    let task = TurnstileTask::new("0x4AAAAAAAC3DHQFLr1GavRN", "https://example.com/signup");
+    let task = TurnstileTask::new("1x00000000000000000000AA", "https://example.com/signup");
     let solution = client.turnstile(task).await?;
     let token = solution.answer; // send it in the cf-turnstile-response field
     let user_agent = solution.user_agent; // send the token with this User-Agent
@@ -288,6 +289,26 @@ async fn main() -> Result<(), skipcap::Error> {
         .task_proxy(proxy);
     let token = client.turnstile(task).await?.answer;
     println!("{token}");
+    Ok(())
+}
+});
+
+example!(aws_waf {
+use skipcap::{AwsWafTask, ProxyType, SkipCap, TaskProxy};
+
+#[tokio::main]
+async fn main() -> Result<(), skipcap::Error> {
+    let client = SkipCap::new()?;
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("user", "pass");
+    let task = AwsWafTask::new("https://example.com/", proxy)
+        .key("challenge-key")
+        .iv("challenge-iv")
+        .context("challenge-context")
+        .challenge_script("https://example.com/challenge.js")
+        .captcha_script("https://example.com/captcha.js")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ...");
+    let solution = client.aws_waf(task).await?;
+    println!("{} {:?}", solution.answer, solution.user_agent);
     Ok(())
 }
 });
@@ -330,7 +351,7 @@ use skipcap::{SkipCap, TurnstileTask};
 #[tokio::main]
 async fn main() -> Result<(), skipcap::Error> {
     let client = SkipCap::new()?;
-    let task = TurnstileTask::new("0x4AAAAAAAC3DHQFLr1GavRN", "https://example.com/signup");
+    let task = TurnstileTask::new("1x00000000000000000000AA", "https://example.com/signup");
     let task_id = client.submit(task).await?;
     // ... other work ...
     let solution = client.wait(&task_id).await?;

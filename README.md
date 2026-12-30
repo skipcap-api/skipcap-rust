@@ -2,7 +2,7 @@
 
 The official Rust client for the [SkipCap](https://skipcap.io) CAPTCHA solving
 API: image and text CAPTCHAs, grids, reCAPTCHA v2 and v3 (including
-Enterprise) and Cloudflare Turnstile, in one call each.
+Enterprise), Cloudflare Turnstile and AWS WAF, in one call each.
 
 - One method call per CAPTCHA. You get the answer as soon as it is ready,
   without writing a polling loop.
@@ -18,7 +18,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-skipcap = { git = "https://github.com/skipcap-api/skipcap-rust", tag = "v0.1.1" }
+skipcap = { git = "https://github.com/skipcap-api/skipcap-rust", tag = "v0.2.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -46,7 +46,7 @@ Every method returns a `Solution`:
 | `task_id` | ID of the task, for `report()` and support |
 | `answer` | the text, the grid tiles or the token |
 | `solve_time_ms` | how long solving took, when known |
-| `user_agent` | Turnstile: the User-Agent to send the token with |
+| `user_agent` | Turnstile and AWS WAF: the User-Agent to send the token with |
 | `request_id` | ID of the API response; quote it when you contact support |
 | `metadata` | every other detail the API returned |
 | `billing` | whether the task was charged: a `Billing` with `charged` and `reason`; `None` when the API did not say |
@@ -174,9 +174,8 @@ host, port 0 or only one of the login and password empty is an
 `Error::InvalidArgument` before any request (or via `TaskProxy::validate()`). The API refuses a proxy it cannot use with code
 `invalid_proxy` (`codes::INVALID_PROXY`); if the proxy does not work for the
 task, the task fails with `Error::TaskFailed` and code `proxy_unreachable`
-(`codes::PROXY_UNREACHABLE`) and the SDK does not resubmit it. Such a task is free while both limits hold: up to 5 times
-per proxy (its host and port) and up to 20 times per account in 24 hours;
-the `billing` field of the error says whether it was charged.
+(`codes::PROXY_UNREACHABLE`) and the SDK does not resubmit it. Check the
+`billing` field of the error (`charged` and `reason`) to see whether it was charged.
 `task_proxy` is a parameter of the task, not the proxy of your own connection
 to the API; that one is set on the HTTP client (see
 [Configuration](#configuration)).
@@ -211,7 +210,7 @@ use skipcap::{SkipCap, TurnstileTask};
 #[tokio::main]
 async fn main() -> Result<(), skipcap::Error> {
     let client = SkipCap::new()?;
-    let task = TurnstileTask::new("0x4AAAAAAAC3DHQFLr1GavRN", "https://example.com/signup");
+    let task = TurnstileTask::new("1x00000000000000000000AA", "https://example.com/signup");
     let solution = client.turnstile(task).await?;
     let token = solution.answer; // send it in the cf-turnstile-response field
     let user_agent = solution.user_agent; // send the token with this User-Agent
@@ -248,6 +247,38 @@ async fn main() -> Result<(), skipcap::Error> {
 `task_proxy` is your proxy, the same `TaskProxy` as for
 [reCAPTCHA v2](#recaptcha-v2).
 
+### AWS WAF
+
+`website_url` and `task_proxy` are required. Leave `key`, `iv` and `context`
+empty to request a token for the URL only, or pass all three together for a
+challenge response (partial sets fail with `Error::InvalidArgument` before any
+request). `challenge_script`, `captcha_script` and `user_agent` are optional.
+Unlike Turnstile, `user_agent` is applied when obtaining the token; the
+effective User-Agent is returned in `solution.user_agent`. Challenge
+parameters (`key`, `iv`, `context`) are valid once, so a failed task that
+includes them is never retried as a new task (transport retries for the initial
+request reuse the same `Idempotency-Key` so at most one task is created).
+
+```rust,no_run
+use skipcap::{AwsWafTask, ProxyType, SkipCap, TaskProxy};
+
+#[tokio::main]
+async fn main() -> Result<(), skipcap::Error> {
+    let client = SkipCap::new()?;
+    let proxy = TaskProxy::new(ProxyType::Http, "203.0.113.7", 8080).credentials("user", "pass");
+    let task = AwsWafTask::new("https://example.com/", proxy)
+        .key("challenge-key")
+        .iv("challenge-iv")
+        .context("challenge-context")
+        .challenge_script("https://example.com/challenge.js")
+        .captcha_script("https://example.com/captcha.js")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ...");
+    let solution = client.aws_waf(task).await?;
+    println!("{} {:?}", solution.answer, solution.user_agent);
+    Ok(())
+}
+```
+
 ### Any task with `solve()`
 
 The methods above call `solve()`, which takes a task of any kind. Build the task
@@ -278,7 +309,7 @@ waiting for the same task, and returns as soon as the answer is ready. It never
 sends a second task while waiting.
 
 The wait ends with the deadline of the call: 70 seconds for image, text and
-grid tasks, 300 seconds for reCAPTCHA and Turnstile. Then
+grid tasks, 300 seconds for reCAPTCHA, Turnstile and AWS WAF. Then
 `Error::DeadlineExceeded` is returned. For image, text and grid tasks, if the
 task does not finish within the server wait, it fails with `Error::TaskFailed`
 and code `solve_timeout` (`codes::SOLVE_TIMEOUT`). Set your own deadline with
@@ -320,7 +351,7 @@ use skipcap::{SkipCap, TurnstileTask};
 #[tokio::main]
 async fn main() -> Result<(), skipcap::Error> {
     let client = SkipCap::new()?;
-    let task = TurnstileTask::new("0x4AAAAAAAC3DHQFLr1GavRN", "https://example.com/signup");
+    let task = TurnstileTask::new("1x00000000000000000000AA", "https://example.com/signup");
     let task_id = client.submit(task).await?;
     // ... other work ...
     let solution = client.wait(&task_id).await?;
@@ -565,7 +596,7 @@ all its requests and pauses.
 | `long_request` | 75 s | a request that waits for the answer (`solve`, `result_with_wait`); keep it at 65–75 s, below 10 s it is refused |
 | `request` | 30 s | every other request |
 | `image_deadline` | 70 s | `solve()` of image, text and grid tasks |
-| `token_deadline` | 300 s | `solve()` of reCAPTCHA and Turnstile, and `wait()` without an interval |
+| `token_deadline` | 300 s | `solve()` of reCAPTCHA, Turnstile and AWS WAF, and `wait()` without an interval |
 | `poll_deadline` | 180 s | `wait_with()` with an interval |
 
 Change them for one client with `Timeouts`, for one call with
