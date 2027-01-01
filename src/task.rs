@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
+use crate::akamai::AkamaiWebTask;
 use crate::{Error, Result};
 
 /// An image of a task: bytes, a file, or a Base64 string.
@@ -85,7 +86,7 @@ impl TextHints {
     }
 }
 
-fn put(options: &mut Map<String, Value>, name: &str, value: Option<impl Into<Value>>) {
+pub(crate) fn put(options: &mut Map<String, Value>, name: &str, value: Option<impl Into<Value>>) {
     if let Some(value) = value {
         options.insert(name.to_owned(), value.into());
     }
@@ -358,7 +359,7 @@ fn proxy_body(proxy: Option<&TaskProxy>) -> Result<Option<Value>> {
     proxy.map(TaskProxy::body).transpose()
 }
 
-fn trimmed(value: Option<&str>) -> Option<&str> {
+pub(crate) fn trimmed(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
@@ -676,6 +677,7 @@ pub enum Task {
     Turnstile(TurnstileTask),
     AwsWaf(AwsWafTask),
     HCaptcha(HCaptchaTask),
+    AkamaiWeb(AkamaiWebTask),
 }
 
 impl From<ImageTask> for Task {
@@ -726,6 +728,12 @@ impl From<HCaptchaTask> for Task {
     }
 }
 
+impl From<AkamaiWebTask> for Task {
+    fn from(task: AkamaiWebTask) -> Self {
+        Self::AkamaiWeb(task)
+    }
+}
+
 impl Task {
     /// The wire name of the task kind.
     pub(crate) fn kind(&self) -> &'static str {
@@ -738,6 +746,7 @@ impl Task {
             Self::Turnstile(_) => "turnstile",
             Self::AwsWaf(_) => "aws_waf",
             Self::HCaptcha(_) => "hcaptcha",
+            Self::AkamaiWeb(_) => "akamai_web",
         }
     }
 
@@ -751,6 +760,7 @@ impl Task {
         match self {
             Self::Turnstile(task) => !task.page_data.as_deref().is_some_and(|v| !v.is_empty()),
             Self::AwsWaf(task) => !task.has_challenge_params(),
+            Self::AkamaiWeb(task) => task.is_resendable(),
             _ => true,
         }
     }
@@ -916,6 +926,7 @@ impl Task {
                     options,
                 )
             }
+            Self::AkamaiWeb(task) => crate::akamai::encode_akamai_body(task, kind)?,
         })
     }
 }

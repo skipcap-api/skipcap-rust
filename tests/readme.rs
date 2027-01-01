@@ -99,6 +99,7 @@ fn readme_examples_run_against_a_mocked_api() {
     challenge_page::run();
     aws_waf::run();
     hcaptcha::run();
+    akamai_web::run();
     any_task::run();
     deadline::run();
     submit_and_wait::run();
@@ -337,6 +338,25 @@ async fn main() -> Result<(), skipcap::Error> {
 }
 });
 
+example!(akamai_web {
+use skipcap::{AkamaiFamily, AkamaiMaterial, AkamaiWebTask, SkipCap};
+
+#[tokio::main]
+async fn main() -> Result<(), skipcap::Error> {
+    let client = SkipCap::new()?;
+    let material = AkamaiMaterial::new(AkamaiFamily::SensorV3)
+        .profile("mac154")
+        .script_url("https://example.com/sensor.js")
+        .script("window._example = 1;");
+    let task = AkamaiWebTask::new("https://example.com/", material)
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36")
+        .accept_language("en-US,en;q=0.9");
+    let solution = client.akamai_web(task).await?;
+    println!("{}", solution.answer);
+    Ok(())
+}
+});
+
 example!(any_task {
 use skipcap::{RecaptchaV2Task, SkipCap, Task};
 
@@ -492,7 +512,7 @@ use skipcap::{SkipCap, Timeouts, reqwest};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let http = reqwest::Client::builder()
-        .proxy(reqwest::Proxy::all("http://proxy.internal:3128")?)
+        .proxy(reqwest::Proxy::all("http://proxy.example.com:3128")?)
         .build()?;
     let mut timeouts = Timeouts::default();
     timeouts.image_deadline = Duration::from_secs(40);

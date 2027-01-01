@@ -1,9 +1,11 @@
+use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::akamai::AkamaiWebTask;
 use crate::clock::Clock;
 use crate::error::{Error, Result};
 use crate::http::Transport;
@@ -36,8 +38,8 @@ pub struct Timeouts {
     pub request: Duration,
     /// [`SkipCap::solve`] of image, text and grid tasks. Default 70 s.
     pub image_deadline: Duration,
-    /// [`SkipCap::solve`] of reCAPTCHA, Turnstile, AWS WAF and hCaptcha tasks,
-    /// and [`SkipCap::wait`] without an interval. Default 300 s.
+    /// [`SkipCap::solve`] of reCAPTCHA, Turnstile, AWS WAF, hCaptcha and
+    /// Akamai Web tasks, and [`SkipCap::wait`] without an interval. Default 300 s.
     pub token_deadline: Duration,
     /// [`SkipCap::wait_with`] with an interval. Default 180 s.
     pub poll_deadline: Duration,
@@ -213,6 +215,8 @@ impl WaitOptions {
     }
 }
 
+pub(crate) type TaskSecretCache = Arc<Mutex<VecDeque<(String, Vec<String>)>>>;
+
 /// Client of the SkipCap API.
 ///
 /// Cloning is cheap and shares the connection. See the [crate docs](crate) for
@@ -223,6 +227,7 @@ pub struct SkipCap {
     pub(crate) timeouts: Timeouts,
     pub(crate) attempts: u32,
     pub(crate) idempotency: bool,
+    pub(crate) task_secrets: TaskSecretCache,
 }
 
 impl fmt::Debug for SkipCap {
@@ -365,6 +370,7 @@ impl SkipCapBuilder {
             timeouts: self.timeouts,
             attempts,
             idempotency: self.idempotency.unwrap_or(true),
+            task_secrets: Arc::new(Mutex::new(VecDeque::new())),
         })
     }
 }
@@ -444,6 +450,11 @@ impl SkipCap {
         self.solve(task).await
     }
 
+    /// Generate an Akamai Web challenge payload.
+    pub async fn akamai_web(&self, task: AkamaiWebTask) -> Result<Solution> {
+        self.solve(task).await
+    }
+
     /// Solve a task of any kind in one call and return its [`Solution`].
     ///
     /// If the answer is not ready within the request, the client keeps waiting
@@ -463,6 +474,10 @@ impl SkipCap {
     }
 
     /// Create a task and return its `task_id` at once.
+    ///
+    /// Keeps task-bound secrets in a bounded in-memory ring of up to 1,024 recent
+    /// `task_id`s on this client so errors from subsequent polling and feedback
+    /// calls continue to redact them.
     pub async fn submit(&self, task: impl Into<Task>) -> Result<String> {
         self.submit_with(task, SubmitOptions::default()).await
     }
@@ -478,6 +493,9 @@ impl SkipCap {
 
     /// One look at the task: its [`Solution`], or `None` while it is still being
     /// solved. Fails with [`Error::TaskFailed`] when the task failed.
+    ///
+    /// Redacts secrets from the API key and from up to 1,024 recent `task_id`s
+    /// tracked by this client.
     pub async fn result(&self, task_id: &str) -> Result<Option<Solution>> {
         self.run_result(task_id, Duration::ZERO).await
     }
@@ -494,6 +512,9 @@ impl SkipCap {
 
     /// Wait until the task finishes and return its [`Solution`]. The API answers
     /// as soon as the task finishes; the wait ends after 300 s.
+    ///
+    /// Redacts secrets from the API key and from up to 1,024 recent `task_id`s
+    /// tracked by this client.
     pub async fn wait(&self, task_id: &str) -> Result<Solution> {
         self.wait_with(task_id, WaitOptions::default()).await
     }
@@ -508,7 +529,8 @@ impl SkipCap {
     ///
     /// Send it within 5 minutes after the task is solved; a new report for the
     /// same task replaces the previous one. The client never sends a report by
-    /// itself.
+    /// itself. Errors redact secrets from the API key and up to 1,024 recent
+    /// `task_id`s tracked by this client.
     pub async fn report(&self, task_id: &str, verdict: Verdict) -> Result<()> {
         self.run_report(task_id, verdict).await
     }

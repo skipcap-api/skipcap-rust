@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod akamai;
 mod balance;
 mod client;
 mod clock;
@@ -17,7 +18,11 @@ pub use client::{
 /// The HTTP client crate this one uses, for [`SkipCapBuilder::http_client`].
 pub use reqwest;
 
-pub use error::{ApiError, ApiErrorKind, Error, Result};
+pub use akamai::{
+    AkamaiFamily, AkamaiMaterial, AkamaiScriptUnit, AkamaiSecCptChallenge, AkamaiWebTask,
+    AkamaiXhrOverride,
+};
+pub use error::{AkamaiFailure, ApiError, ApiErrorKind, Error, Result};
 pub use task::{
     AwsWafTask, GridTask, HCaptchaEnterprisePayload, HCaptchaTask, Image, ImageTask, Numeric,
     ProxyType, RecaptchaV2Task, RecaptchaV3Task, Task, TaskProxy, TextTask, TurnstileTask,

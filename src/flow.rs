@@ -10,8 +10,15 @@ use crate::client::{
 };
 use crate::codes;
 use crate::error::{Error, Result};
-use crate::http::{MAX_RETRY_AFTER, Reply, Request, Retry, backoff};
+use crate::http::{MAX_RETRY_AFTER, Reply, Request, Retry, backoff, extract_body_secrets};
 use crate::task::Task;
+
+const MAX_TRACKED_TASK_SECRETS: usize = 1024;
+const MAX_TRACKED_TASK_SECRET_BYTES: usize = 4 * 1024 * 1024;
+
+fn secret_slice_bytes(secrets: &[String]) -> usize {
+    secrets.iter().map(String::len).sum()
+}
 
 pub(crate) const MAX_WAIT: u64 = 60;
 const RESEND_PAUSE: Duration = Duration::from_secs(10);
@@ -63,7 +70,9 @@ fn task_state(reply: &Reply, requested: Option<&str>) -> Result<(String, Option<
             ))
         }
         Some("failed") => {
-            let error = &body.get("error").cloned().unwrap_or(Value::Null);
+            let mut redacted = Value::Object(body.clone());
+            reply.redact_value(&mut redacted);
+            let error = redacted.get("error").cloned().unwrap_or(Value::Null);
             let Some(code) = error["code"].as_str() else {
                 return Err(reply.unexpected());
             };
@@ -72,10 +81,13 @@ fn task_state(reply: &Reply, requested: Option<&str>) -> Result<(String, Option<
                 Some(message) if code == "solver_error" && !message.is_empty() => message,
                 _ => code,
             };
+            let billing = redacted.as_object().and_then(billing_of);
             Err(Error::TaskFailed {
                 task_id,
-                code: code.to_owned(),
-                billing: billing_of(body),
+                code: reply.redact(code),
+                billing,
+                akamai_failure: crate::http::parse_akamai_failure(&error["akamai_failure"])
+                    .map(Box::new),
             })
         }
         _ => Err(reply.unexpected()),
@@ -176,7 +188,46 @@ impl SkipCap {
         }
     }
 
+    fn remember_task_secrets(&self, task_id: &str, body: &Value) {
+        let secrets = extract_body_secrets(Some(body));
+        if secrets.is_empty() {
+            return;
+        }
+        let entry_bytes = secret_slice_bytes(&secrets);
+        if entry_bytes > MAX_TRACKED_TASK_SECRET_BYTES {
+            return;
+        }
+        if let Ok(mut guard) = self.task_secrets.lock() {
+            guard.retain(|(id, _)| id != task_id);
+            let mut total_bytes: usize = guard.iter().map(|(_, s)| secret_slice_bytes(s)).sum();
+            while !guard.is_empty()
+                && (guard.len() >= MAX_TRACKED_TASK_SECRETS
+                    || total_bytes.saturating_add(entry_bytes) > MAX_TRACKED_TASK_SECRET_BYTES)
+            {
+                if let Some((_, evicted)) = guard.pop_front() {
+                    total_bytes = total_bytes.saturating_sub(secret_slice_bytes(&evicted));
+                }
+            }
+            guard.push_back((task_id.to_owned(), secrets));
+        }
+    }
+
+    fn secrets_for_task(&self, task_id: &str) -> Vec<String> {
+        let Ok(mut guard) = self.task_secrets.lock() else {
+            return Vec::new();
+        };
+        if let Some(pos) = guard.iter().position(|(id, _)| id == task_id) {
+            if let Some(entry) = guard.remove(pos) {
+                let res = entry.1.clone();
+                guard.push_back(entry);
+                return res;
+            }
+        }
+        Vec::new()
+    }
+
     async fn solve_once(&self, body: &Value, key: Option<&str>, end: Instant) -> Result<Solution> {
+        let extra_secrets = extract_body_secrets(Some(body));
         let request = Request {
             method: Method::POST,
             path: "/api/solve",
@@ -184,6 +235,7 @@ impl SkipCap {
             body: Some(body),
             idempotency_key: key,
             timeout: self.timeouts.long_request,
+            extra_secrets: &[],
         };
         let reply = match self
             .transport
@@ -196,21 +248,37 @@ impl SkipCap {
             {
                 // The API stopped waiting, but the task goes on: wait for the same task.
                 match error.body().as_object().and_then(task_id_of) {
-                    Some(task_id) => return self.long_wait(&task_id, end).await,
+                    Some(task_id) => {
+                        self.remember_task_secrets(&task_id, body);
+                        return self.long_wait(&task_id, end, &extra_secrets).await;
+                    }
                     None => return Err(Error::Api(error)),
                 }
             }
             Err(error) => return Err(error),
         };
+        if let Some(task_id) = reply
+            .json
+            .as_ref()
+            .and_then(Value::as_object)
+            .and_then(task_id_of)
+        {
+            self.remember_task_secrets(&task_id, body);
+        }
         match task_state(&reply, None)? {
             (_, Some(solution)) => Ok(solution),
-            (task_id, None) => self.long_wait(&task_id, end).await,
+            (task_id, None) => self.long_wait(&task_id, end, &extra_secrets).await,
         }
     }
 
     /// `GET /api/result?wait=…` again and again until the deadline. Temporary
     /// failures do not end it: the task goes on.
-    async fn long_wait(&self, task_id: &str, end: Instant) -> Result<Solution> {
+    async fn long_wait(
+        &self,
+        task_id: &str,
+        end: Instant,
+        extra_secrets: &[String],
+    ) -> Result<Solution> {
         let clock = &self.transport.clock;
         let mut retries = 0;
         let mut last: Option<Error> = None;
@@ -229,6 +297,7 @@ impl SkipCap {
                 body: None,
                 idempotency_key: None,
                 timeout: self.timeouts.long_request,
+                extra_secrets,
             };
             let budget = request.timeout.min(left);
             let outcome = self.transport.exchange(&request, budget).await?;
@@ -260,9 +329,15 @@ impl SkipCap {
     /// `GET /api/result` at once and then every `interval` until the task
     /// finishes. Temporary failures do not end it, even after the retries of
     /// one request are used up; the deadline does.
-    async fn poll(&self, task_id: &str, interval: Duration, end: Instant) -> Result<Solution> {
+    async fn poll(
+        &self,
+        task_id: &str,
+        interval: Duration,
+        end: Instant,
+        extra_secrets: &[String],
+    ) -> Result<Solution> {
         loop {
-            let last = match self.get_result(task_id, 0, Some(end)).await {
+            let last = match self.get_result(task_id, 0, Some(end), extra_secrets).await {
                 Ok(Some(solution)) => return Ok(solution),
                 Ok(None) => None,
                 Err(error) if error.is_transient() => Some(error),
@@ -284,6 +359,7 @@ impl SkipCap {
         task_id: &str,
         wait: u64,
         end: Option<Instant>,
+        extra_secrets: &[String],
     ) -> Result<Option<Solution>> {
         let mut query = vec![("task_id", task_id.to_owned())];
         let mut timeout = self.timeouts.request;
@@ -298,6 +374,7 @@ impl SkipCap {
             body: None,
             idempotency_key: None,
             timeout,
+            extra_secrets,
         };
         let reply = self
             .transport
@@ -316,17 +393,20 @@ impl SkipCap {
             body: Some(&body),
             idempotency_key: key.as_deref(),
             timeout: self.timeouts.request,
+            extra_secrets: &[],
         };
         let reply = self
             .transport
             .call(request, retry_of(key.as_deref()), None, None)
             .await?;
-        reply
+        let task_id = reply
             .json
             .as_ref()
             .and_then(Value::as_object)
             .and_then(task_id_of)
-            .ok_or_else(|| reply.unexpected())
+            .ok_or_else(|| reply.unexpected())?;
+        self.remember_task_secrets(&task_id, &body);
+        Ok(task_id)
     }
 
     pub(crate) async fn run_result(
@@ -339,26 +419,30 @@ impl SkipCap {
                 "wait must be whole seconds from 0 to {MAX_WAIT}"
             )));
         }
-        self.get_result(task_id, wait.as_secs(), None).await
+        let extra = self.secrets_for_task(task_id);
+        self.get_result(task_id, wait.as_secs(), None, &extra).await
     }
 
     pub(crate) async fn run_wait(&self, task_id: &str, options: WaitOptions) -> Result<Solution> {
+        let extra = self.secrets_for_task(task_id);
         match options.interval {
             None => {
                 let length = options.deadline.unwrap_or(self.timeouts.token_deadline);
-                self.long_wait(task_id, self.now() + length).await
+                self.long_wait(task_id, self.now() + length, &extra).await
             }
             Some(interval) if interval.is_zero() => Err(Error::InvalidArgument(
                 "interval must be positive".to_owned(),
             )),
             Some(interval) => {
                 let length = options.deadline.unwrap_or(self.timeouts.poll_deadline);
-                self.poll(task_id, interval, self.now() + length).await
+                self.poll(task_id, interval, self.now() + length, &extra)
+                    .await
             }
         }
     }
 
     pub(crate) async fn run_report(&self, task_id: &str, verdict: Verdict) -> Result<()> {
+        let extra = self.secrets_for_task(task_id);
         let body = json!({"task_id": task_id, "result": verdict.wire()});
         let request = Request {
             method: Method::POST,
@@ -367,6 +451,7 @@ impl SkipCap {
             body: Some(&body),
             idempotency_key: None,
             timeout: self.timeouts.request,
+            extra_secrets: &extra,
         };
         self.transport
             .call(request, Retry::Safe, None, Some(task_id))

@@ -1,5 +1,6 @@
 //! Tests against a local HTTP server; pauses pass at once on a fake clock.
 
+mod akamai_web;
 mod balance;
 mod billing;
 mod client;

@@ -8,6 +8,14 @@ use crate::{Billing, codes};
 /// A `Result` with [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Structured failure details returned for Akamai tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AkamaiFailure {
+    pub code: String,
+    pub disposition: String,
+    pub retryable: bool,
+}
+
 /// Every error of this crate.
 ///
 /// | Variant | When |
@@ -48,6 +56,7 @@ pub enum Error {
         task_id: String,
         code: String,
         billing: Option<Billing>,
+        akamai_failure: Option<Box<AkamaiFailure>>,
     },
 
     /// The task did not finish before the deadline of the call.
@@ -103,6 +112,15 @@ impl Error {
         match self {
             Self::TaskFailed { task_id, .. } => Some(task_id),
             Self::DeadlineExceeded { task_id, .. } => task_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Structured Akamai failure details when returned by the API.
+    pub fn akamai_failure(&self) -> Option<&AkamaiFailure> {
+        match self {
+            Self::TaskFailed { akamai_failure, .. } => akamai_failure.as_deref(),
+            Self::Api(error) => error.akamai_failure(),
             _ => None,
         }
     }
@@ -171,6 +189,7 @@ pub struct ApiError {
     request_id: Option<String>,
     body: Value,
     retry_after: Option<Duration>,
+    akamai_failure: Option<AkamaiFailure>,
 }
 
 /// Without the body: it is for code, not for logs.
@@ -215,7 +234,18 @@ impl ApiError {
             request_id,
             body,
             retry_after,
+            akamai_failure: None,
         }
+    }
+
+    pub(crate) fn with_akamai_failure(mut self, failure: Option<AkamaiFailure>) -> Self {
+        self.akamai_failure = failure;
+        self
+    }
+
+    /// Structured Akamai failure details when returned by the API.
+    pub fn akamai_failure(&self) -> Option<&AkamaiFailure> {
+        self.akamai_failure.as_ref()
     }
 
     /// `Retry-After`, or 15 s for `ERROR_RATE_LIMIT` without it.

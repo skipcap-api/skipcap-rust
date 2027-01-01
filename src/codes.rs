@@ -34,6 +34,8 @@ pub const INVALID_WAIT: &str = "invalid_wait";
 pub const INVALID_IDEMPOTENCY_KEY: &str = "invalid_idempotency_key";
 pub const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
 pub const INVALID_REPORT_RESULT: &str = "invalid_report_result";
+pub const MISSING_AKAMAI_PARAMS: &str = "missing_akamai_params";
+pub const UNSUPPORTED_FLOW_FAMILY: &str = "unsupported_flow_family";
 pub const ERROR_RECAPTCHA_PARAMS: &str = "ERROR_RECAPTCHA_PARAMS";
 pub const ERROR_TURNSTILE_PARAMS: &str = "ERROR_TURNSTILE_PARAMS";
 
@@ -48,6 +50,12 @@ pub const ERROR_TURNSTILE_CHALLENGE_PARAMS_REQUIRED: &str =
     "ERROR_TURNSTILE_CHALLENGE_PARAMS_REQUIRED";
 pub const TASK_NOT_COMPLETED: &str = "task_not_completed";
 pub const REPORT_WINDOW_EXPIRED: &str = "report_window_expired";
+pub const AKAMAI_ERROR: &str = "akamai_error";
+pub const AKAMAI_CONTEXT_EXPIRED: &str = "akamai_context_expired";
+pub const AKAMAI_CONTEXT_INVALID: &str = "akamai_context_invalid";
+pub const AKAMAI_SCRIPT_UNAVAILABLE: &str = "akamai_script_unavailable";
+pub const RUNTIME_FAILED: &str = "runtime_failed";
+pub const SOLVER_DEADLINE_EXCEEDED: &str = "solver_deadline_exceeded";
 
 // Limits
 pub const QUOTA_EXCEEDED: &str = "quota_exceeded";
@@ -66,6 +74,7 @@ pub const RECAPTCHA_NOT_CONFIGURED: &str = "recaptcha_not_configured";
 pub const TURNSTILE_NOT_CONFIGURED: &str = "turnstile_not_configured";
 pub const AWS_WAF_NOT_CONFIGURED: &str = "aws_waf_not_configured";
 pub const HCAPTCHA_NOT_CONFIGURED: &str = "hcaptcha_not_configured";
+pub const AKAMAI_NOT_CONFIGURED: &str = "akamai_not_configured";
 pub const ERROR_NO_SLOT_AVAILABLE: &str = "ERROR_NO_SLOT_AVAILABLE";
 pub const ERROR_INTERNAL_ERROR: &str = "ERROR_INTERNAL_ERROR";
 
@@ -99,6 +108,8 @@ pub const ALL: &[&str] = &[
     INVALID_IDEMPOTENCY_KEY,
     IDEMPOTENCY_CONFLICT,
     INVALID_REPORT_RESULT,
+    MISSING_AKAMAI_PARAMS,
+    UNSUPPORTED_FLOW_FAMILY,
     ERROR_RECAPTCHA_PARAMS,
     ERROR_TURNSTILE_PARAMS,
     TASK_NOT_FOUND,
@@ -110,6 +121,12 @@ pub const ALL: &[&str] = &[
     ERROR_TURNSTILE_CHALLENGE_PARAMS_REQUIRED,
     TASK_NOT_COMPLETED,
     REPORT_WINDOW_EXPIRED,
+    AKAMAI_ERROR,
+    AKAMAI_CONTEXT_EXPIRED,
+    AKAMAI_CONTEXT_INVALID,
+    AKAMAI_SCRIPT_UNAVAILABLE,
+    RUNTIME_FAILED,
+    SOLVER_DEADLINE_EXCEEDED,
     QUOTA_EXCEEDED,
     INSUFFICIENT_BALANCE,
     ERROR_RATE_LIMIT,
@@ -124,6 +141,7 @@ pub const ALL: &[&str] = &[
     TURNSTILE_NOT_CONFIGURED,
     AWS_WAF_NOT_CONFIGURED,
     HCAPTCHA_NOT_CONFIGURED,
+    AKAMAI_NOT_CONFIGURED,
     ERROR_NO_SLOT_AVAILABLE,
     ERROR_INTERNAL_ERROR,
 ];
@@ -134,6 +152,8 @@ pub(crate) const RESEND: &[&str] = &[
     ERROR_TURNSTILE_TIMEOUT,
     ERROR_INTERNAL_ERROR,
     ERROR_NO_SLOT_AVAILABLE,
+    RUNTIME_FAILED,
+    SOLVER_DEADLINE_EXCEEDED,
 ];
 
 /// 503 answers sent before a task is created, so even a request without an

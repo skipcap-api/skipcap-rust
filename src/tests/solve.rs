@@ -48,7 +48,7 @@ async fn completed_gives_a_solution_in_one_request() {
         }))
     );
     assert!(is_uuid_v4(call.header("Idempotency-Key").unwrap()));
-    assert_eq!(call.header("User-Agent"), Some("skipcap-rust/0.3.0"));
+    assert_eq!(call.header("User-Agent"), Some("skipcap-rust/0.4.0"));
     assert_eq!(
         call.header("Authorization"),
         Some(&*format!("Bearer {API_KEY}"))

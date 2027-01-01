@@ -148,6 +148,7 @@ impl SkipCap {
             body: None,
             idempotency_key: None,
             timeout: self.timeouts.request,
+            extra_secrets: &[],
         };
         let reply = self
             .transport

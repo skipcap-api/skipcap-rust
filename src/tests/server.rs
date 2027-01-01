@@ -161,9 +161,17 @@ async fn answer(stream: &mut TcpStream, reply: Reply) {
             body,
             headers,
         } => {
+            let has_request_id = headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("x-request-id"));
             let mut head = format!(
-                "HTTP/1.1 {status} Status\r\nContent-Length: {}\r\nConnection: close\r\nX-Request-ID: req_sample\r\n",
-                body.len()
+                "HTTP/1.1 {status} Status\r\nContent-Length: {}\r\nConnection: close\r\n{}",
+                body.len(),
+                if has_request_id {
+                    ""
+                } else {
+                    "X-Request-ID: req_sample\r\n"
+                }
             );
             for (name, value) in headers {
                 head.push_str(&format!("{name}: {value}\r\n"));

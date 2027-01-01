@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::clock::Clock;
 use crate::codes;
-use crate::error::{ApiError, Error, Result};
+use crate::error::{AkamaiFailure, ApiError, Error, Result};
 
 pub(crate) const MAX_RETRIES: u32 = 2;
 pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
@@ -31,6 +31,8 @@ pub(crate) struct Request<'a> {
     pub(crate) body: Option<&'a Value>,
     pub(crate) idempotency_key: Option<&'a str>,
     pub(crate) timeout: Duration,
+    /// Sensitive values captured from an earlier submit/solve body for follow-up polling.
+    pub(crate) extra_secrets: &'a [String],
 }
 
 /// An HTTP answer of any status.
@@ -99,13 +101,13 @@ impl Reply {
         self.error_fields().0
     }
 
-    fn redact(&self, text: &str) -> String {
+    pub(crate) fn redact(&self, text: &str) -> String {
         self.secrets.iter().fold(text.to_owned(), |text, secret| {
             text.replace(secret.as_str(), REDACTED)
         })
     }
 
-    fn redact_value(&self, value: &mut Value) {
+    pub(crate) fn redact_value(&self, value: &mut Value) {
         match value {
             Value::String(text) => *text = self.redact(text),
             Value::Array(items) => items.iter_mut().for_each(|item| self.redact_value(item)),
@@ -148,14 +150,19 @@ impl Reply {
             }
         }
         self.redact_value(&mut body);
+        let akamai_failure = body
+            .get("error")
+            .and_then(|e| e.get("akamai_failure"))
+            .and_then(parse_akamai_failure);
         ApiError::new(
             self.status,
-            code,
+            code.map(|c| self.redact(&c)),
             self.redact(&message),
-            self.request_id.clone(),
+            self.request_id.as_deref().map(|r| self.redact(r)),
             body,
             self.retry_after,
         )
+        .with_akamai_failure(akamai_failure)
     }
 
     /// An answer the SDK cannot read; its `answer`, if any, is not kept.
@@ -294,13 +301,17 @@ impl Transport {
         };
         let json = serde_json::from_str(&text).ok();
         let raw_secrets: Vec<String> = std::iter::once(self.api_key.clone())
-            .chain(request.proxy_secrets())
+            .chain(request.body_secrets())
+            .chain(request.extra_secrets.iter().cloned())
             .collect();
-        let secrets = raw_secrets
+        let mut secrets: Vec<String> = raw_secrets
             .iter()
             .filter(|secret| secret.chars().count() >= MIN_SECRET_CHARS)
             .cloned()
             .collect();
+        // Sort longest-first so prefix secrets cannot unmask longer suffixes.
+        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        secrets.dedup();
         let exact_field_secrets = raw_secrets
             .into_iter()
             .filter(|secret| !secret.is_empty())
@@ -381,30 +392,82 @@ fn cut_balance_limit(request: &Request<'_>, outcome: &Outcome) -> bool {
 fn is_sensitive_credential_field(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "password"
-            | "proxy_password"
-            | "proxypassword"
-            | "login"
-            | "proxy_login"
-            | "proxylogin"
+        "password" | "proxy_password" | "proxypassword" | "login" | "proxy_login" | "proxylogin"
     )
 }
 
+pub(crate) fn parse_akamai_failure(value: &Value) -> Option<AkamaiFailure> {
+    let obj = value.as_object()?;
+    Some(AkamaiFailure {
+        code: obj.get("code")?.as_str()?.to_owned(),
+        disposition: obj.get("disposition")?.as_str()?.to_owned(),
+        retryable: obj.get("retryable")?.as_bool()?,
+    })
+}
+
 impl Request<'_> {
-    /// The login and password of the task proxy in the body, which must not
-    /// show in errors; the longest first, so it goes as a whole.
-    fn proxy_secrets(&self) -> Vec<String> {
-        let proxy = self.body.and_then(|b| b.get("options")?.get("proxy"));
-        let part = |name| proxy.and_then(|p| p.get(name)?.as_str());
-        match (part("login"), part("password")) {
-            (Some(login), Some(password)) => {
-                vec![
-                    format!("{login}:{password}"),
-                    password.to_owned(),
-                    login.to_owned(),
-                ]
-            }
-            _ => Vec::new(),
+    /// Sensitive values embedded in the request body that must not show in errors.
+    fn body_secrets(&self) -> Vec<String> {
+        extract_body_secrets(self.body)
+    }
+}
+
+/// Sensitive values embedded in a task request body so polling keeps redacting them.
+pub(crate) fn extract_body_secrets(body: Option<&Value>) -> Vec<String> {
+    let mut secrets = Vec::new();
+    let Some(body) = body else {
+        return secrets;
+    };
+    if let Some(proxy) = body.get("options").and_then(|o| o.get("proxy")) {
+        let part = |name| proxy.get(name).and_then(Value::as_str);
+        if let (Some(login), Some(password)) = (part("login"), part("password")) {
+            secrets.push(format!("{login}:{password}"));
+            secrets.push(password.to_owned());
+            secrets.push(login.to_owned());
         }
     }
+    if body.get("type").and_then(Value::as_str) == Some("akamai_web") {
+        if let Some(cookies) = body.get("cookies").and_then(Value::as_object) {
+            for val in cookies.values().filter_map(Value::as_str) {
+                if !val.is_empty() {
+                    secrets.push(val.to_owned());
+                }
+            }
+        }
+        if let Some(mat) = body.get("material").and_then(Value::as_object) {
+            for key in [
+                "abck",
+                "bmsz",
+                "sbsd_o",
+                "uuid",
+                "context",
+                "sec_cpt_cookie",
+            ] {
+                if let Some(val) = mat.get(key).and_then(Value::as_str) {
+                    if !val.is_empty() {
+                        secrets.push(val.to_owned());
+                    }
+                }
+            }
+            if let Some(ch) = mat.get("sec_cpt_challenge").and_then(Value::as_object) {
+                for key in ["token", "nonce"] {
+                    if let Some(val) = ch.get(key).and_then(Value::as_str) {
+                        if !val.is_empty() {
+                            secrets.push(val.to_owned());
+                        }
+                    }
+                }
+            }
+            if let Some(overrides) = mat.get("xhr_overrides").and_then(Value::as_array) {
+                for ov in overrides {
+                    if let Some(url) = ov.get("url_contains").and_then(Value::as_str) {
+                        if !url.is_empty() {
+                            secrets.push(url.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    secrets
 }

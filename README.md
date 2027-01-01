@@ -2,7 +2,7 @@
 
 The official Rust client for the [SkipCap](https://skipcap.io) CAPTCHA solving
 API: image and text CAPTCHAs, grids, reCAPTCHA v2 and v3 (including
-Enterprise), Cloudflare Turnstile, AWS WAF and hCaptcha, in one call each.
+Enterprise), Cloudflare Turnstile, AWS WAF, hCaptcha and Akamai Web, in one call each.
 
 - One method call per CAPTCHA. You get the answer as soon as it is ready,
   without writing a polling loop.
@@ -18,7 +18,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-skipcap = { git = "https://github.com/skipcap-api/skipcap-rust", tag = "v0.3.0" }
+skipcap = { git = "https://github.com/skipcap-api/skipcap-rust", tag = "v0.4.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -316,6 +316,33 @@ async fn main() -> Result<(), skipcap::Error> {
 }
 ```
 
+### Akamai Web
+
+Pass `page_url` and `AkamaiMaterial` (with `AkamaiFamily`, `script_url`,
+`script`, `script_units`, `xhr_overrides`, or `sec_cpt_challenge` and
+`sec_cpt_cookie` for `sec_cpt`). When `material.context` or
+`material.sec_cpt_challenge` is set, a failed task is not sent again
+automatically.
+
+```rust,no_run
+use skipcap::{AkamaiFamily, AkamaiMaterial, AkamaiWebTask, SkipCap};
+
+#[tokio::main]
+async fn main() -> Result<(), skipcap::Error> {
+    let client = SkipCap::new()?;
+    let material = AkamaiMaterial::new(AkamaiFamily::SensorV3)
+        .profile("mac154")
+        .script_url("https://example.com/sensor.js")
+        .script("window._example = 1;");
+    let task = AkamaiWebTask::new("https://example.com/", material)
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36")
+        .accept_language("en-US,en;q=0.9");
+    let solution = client.akamai_web(task).await?;
+    println!("{}", solution.answer);
+    Ok(())
+}
+```
+
 ### Any task with `solve()`
 
 The methods above call `solve()`, which takes a task of any kind. Build the task
@@ -346,7 +373,7 @@ waiting for the same task, and returns as soon as the answer is ready. It never
 sends a second task while waiting.
 
 The wait ends with the deadline of the call: 70 seconds for image, text and
-grid tasks, 300 seconds for reCAPTCHA, Turnstile, AWS WAF and hCaptcha. Then
+grid tasks, 300 seconds for reCAPTCHA, Turnstile, AWS WAF, hCaptcha and Akamai Web. Then
 `Error::DeadlineExceeded` is returned. For image, text and grid tasks, if the
 task does not finish within the server wait, it fails with `Error::TaskFailed`
 and code `solve_timeout` (`codes::SOLVE_TIMEOUT`). Set your own deadline with
@@ -594,7 +621,7 @@ use skipcap::{SkipCap, Timeouts, reqwest};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let http = reqwest::Client::builder()
-        .proxy(reqwest::Proxy::all("http://proxy.internal:3128")?)
+        .proxy(reqwest::Proxy::all("http://proxy.example.com:3128")?)
         .build()?;
     let mut timeouts = Timeouts::default();
     timeouts.image_deadline = Duration::from_secs(40);
@@ -633,7 +660,7 @@ all its requests and pauses.
 | `long_request` | 75 s | a request that waits for the answer (`solve`, `result_with_wait`); keep it at 65–75 s, below 10 s it is refused |
 | `request` | 30 s | every other request |
 | `image_deadline` | 70 s | `solve()` of image, text and grid tasks |
-| `token_deadline` | 300 s | `solve()` of reCAPTCHA, Turnstile, AWS WAF and hCaptcha, and `wait()` without an interval |
+| `token_deadline` | 300 s | `solve()` of reCAPTCHA, Turnstile, AWS WAF, hCaptcha and Akamai Web, and `wait()` without an interval |
 | `poll_deadline` | 180 s | `wait_with()` with an interval |
 
 Change them for one client with `Timeouts`, for one call with
